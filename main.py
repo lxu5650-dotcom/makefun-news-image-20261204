@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Deterministic one-image summary of the day's world news.
 
-Renders NEWS (below) to output/entry.png, 1024x1024, PNG.
-No network, no clock, no randomness: running this script twice
-produces byte-identical output.
+Renders the stories below to entry.png (1024x1024) in the directory
+named by MAKEFUN_OUTPUT_DIR (default: ./output).
+
+Pure standard library: the PNG is encoded by hand (zlib-compressed
+scanlines) and the text is drawn with a small 5x7 bitmap font embedded
+below, so the script needs nothing installed. No network, no clock,
+no randomness: running it twice produces byte-identical output.
 """
 import os
-from PIL import Image, ImageDraw, ImageFont
+import struct
+import zlib
 
 DATE_LABEL = "4 DECEMBER 2026"
 DAY_LABEL = "FRIDAY"
@@ -36,6 +41,7 @@ STORIES = [
 ]
 
 SOURCES = "Sources: AP, BBC, Reuters, WSJ, The Hindu, Al Jazeera"
+TAGLINE = "One image. Seven stories. The day, at a glance."
 
 W, H = 1024, 1024
 BG = (13, 22, 38)        # deep navy
@@ -44,23 +50,108 @@ GOLD = (212, 175, 55)
 WHITE = (245, 247, 250)
 MUTED = (176, 190, 208)
 LINE = (46, 64, 92)
-RED = (224, 82, 82)
 
-FONT_DIR = "/usr/share/fonts/truetype/dejavu"
-TITLE = ImageFont.truetype(os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf"), 64)
-KICKER = ImageFont.truetype(os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf"), 24)
-HEAD = ImageFont.truetype(os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf"), 29)
-BODY = ImageFont.truetype(os.path.join(FONT_DIR, "DejaVuSans.ttf"), 22)
-NUM = ImageFont.truetype(os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf"), 26)
-FOOT = ImageFont.truetype(os.path.join(FONT_DIR, "DejaVuSans.ttf"), 18)
+# 5x7 bitmap font. Each glyph is 7 rows of 5 pixels ('#' = ink).
+FONT = {
+    "A": (".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    "B": ("####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."),
+    "C": (".####", "#....", "#....", "#....", "#....", "#....", ".####"),
+    "D": ("####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."),
+    "E": ("#####", "#....", "#....", "####.", "#....", "#....", "#####"),
+    "F": ("#####", "#....", "#....", "####.", "#....", "#....", "#...."),
+    "G": (".####", "#....", "#....", "#.###", "#...#", "#...#", ".###."),
+    "H": ("#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    "I": (".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."),
+    "J": ("..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##.."),
+    "K": ("#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"),
+    "L": ("#....", "#....", "#....", "#....", "#....", "#....", "#####"),
+    "M": ("#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"),
+    "N": ("#...#", "#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#"),
+    "O": (".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    "P": ("####.", "#...#", "#...#", "####.", "#....", "#....", "#...."),
+    "Q": (".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"),
+    "R": ("####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"),
+    "S": (".####", "#....", "#....", ".###.", "....#", "....#", "####."),
+    "T": ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."),
+    "U": ("#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    "V": ("#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."),
+    "W": ("#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#"),
+    "X": ("#...#", ".#.#.", "..#..", "..#..", "..#..", ".#.#.", "#...#"),
+    "Y": ("#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."),
+    "Z": ("#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"),
+    "0": (".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."),
+    "1": ("..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."),
+    "2": (".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"),
+    "3": ("#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###."),
+    "4": ("...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."),
+    "5": ("#####", "#....", "####.", "....#", "....#", "#...#", ".###."),
+    "6": (".###.", "#....", "#....", "####.", "#...#", "#...#", ".###."),
+    "7": ("#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."),
+    "8": (".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."),
+    "9": (".###.", "#...#", "#...#", ".####", "....#", "....#", ".###."),
+    " ": (".....", ".....", ".....", ".....", ".....", ".....", "....."),
+    ".": (".....", ".....", ".....", ".....", ".....", ".....", "..#.."),
+    ",": (".....", ".....", ".....", ".....", "..#..", "..#..", ".#..."),
+    "'": ("..#..", "..#..", ".#...", ".....", ".....", ".....", "....."),
+    ":": (".....", "..#..", ".....", ".....", ".....", "..#..", "....."),
+    ";": (".....", "..#..", ".....", ".....", "..#..", ".#...", "....."),
+    "$": ("..#..", ".####", "#.#..", ".###.", "..#.#", "####.", "..#.."),
+    "%": ("##..#", "##.#.", "....#", "...#.", "..#..", ".#...", "#..##"),
+    "-": (".....", ".....", ".....", "#####", ".....", ".....", "....."),
+    "!": ("..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#.."),
+    "?": (".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#.."),
+}
 
 
-def wrap(draw, text, font, max_w):
-    words = text.split()
+def new_canvas():
+    return bytearray(bytes(BG) * (W * H))
+
+
+def rect(px, x, y, w, h, color):
+    """Fill a solid rectangle, clipped to the canvas."""
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(W, x + w), min(H, y + h)
+    if x0 >= x1 or y0 >= y1:
+        return
+    row = bytes(color) * (x1 - x0)
+    for yy in range(y0, y1):
+        off = (yy * W + x0) * 3
+        px[off:off + len(row)] = row
+
+
+def rect_outline(px, x, y, w, h, color):
+    """Draw a 1px border around a rectangle."""
+    rect(px, x, y, w, 1, color)
+    rect(px, x, y + h - 1, w, 1, color)
+    rect(px, x, y, 1, h, color)
+    rect(px, x + w - 1, y, 1, h, color)
+
+
+def text_width(text, scale):
+    if not text:
+        return 0
+    return len(text) * 6 * scale - scale
+
+
+def draw_text(px, x, y, text, scale, color):
+    cx = x
+    for ch in text.upper():
+        glyph = FONT.get(ch, FONT[" "])
+        for gy, row in enumerate(glyph):
+            for gx, cell in enumerate(row):
+                if cell == "#":
+                    rect(px, cx + gx * scale, y + gy * scale, scale, scale, color)
+        cx += 6 * scale
+    return cx
+
+
+def wrap(text, scale, max_w):
+    """Word-wrap text to lines whose pixel width fits max_w."""
+    max_chars = max(1, (max_w + scale) // (6 * scale))
     lines, cur = [], ""
-    for word in words:
+    for word in text.split():
         trial = (cur + " " + word).strip()
-        if draw.textlength(trial, font=font) <= max_w:
+        if len(trial) <= max_chars:
             cur = trial
         else:
             if cur:
@@ -71,49 +162,65 @@ def wrap(draw, text, font, max_w):
     return lines
 
 
-def main():
-    img = Image.new("RGB", (W, H), BG)
-    d = ImageDraw.Draw(img)
+def render():
+    px = new_canvas()
     mx = 56  # margin
 
     # Header
-    d.text((mx, 44), "THE WORLD IN ONE IMAGE", font=KICKER, fill=GOLD)
-    d.text((mx, 78), DATE_LABEL, font=TITLE, fill=WHITE)
-    d.text((W - mx - d.textlength(DAY_LABEL, font=KICKER), 52),
-           DAY_LABEL, font=KICKER, fill=MUTED)
-    d.line([(mx, 168), (W - mx, 168)], fill=GOLD, width=3)
+    draw_text(px, mx, 40, "THE WORLD IN ONE IMAGE", 3, GOLD)
+    draw_text(px, mx, 74, DATE_LABEL, 8, WHITE)
+    day_w = text_width(DAY_LABEL, 3)
+    draw_text(px, W - mx - day_w, 46, DAY_LABEL, 3, MUTED)
+    rect(px, mx, 170, W - 2 * mx, 3, GOLD)
 
+    # Story cards
     y = 196
-    card_h = 100
-    gap = 8
+    card_h, gap = 100, 8
+    tx = mx + 64
+    tw = W - mx - tx - 20
     for i, (headline, summary) in enumerate(STORIES, 1):
-        d.rounded_rectangle([mx, y, W - mx, y + card_h], radius=10, fill=PANEL)
-        d.text((mx + 20, y + 16), "%d" % i, font=NUM, fill=GOLD)
-        tx = mx + 64
-        tw = W - mx - tx - 20
-        d.text((tx, y + 12), headline, font=HEAD, fill=WHITE)
-        lines = wrap(d, summary, BODY, tw)[:2]
-        ly = y + 50
-        for line in lines:
-            d.text((tx, ly), line, font=BODY, fill=MUTED)
-            ly += 27
+        rect(px, mx, y, W - 2 * mx, card_h, PANEL)
+        rect_outline(px, mx, y, W - 2 * mx, card_h, LINE)
+        draw_text(px, mx + 18, y + 36, str(i), 4, GOLD)
+        draw_text(px, tx, y + 10, headline, 3, WHITE)
+        ly = y + 44
+        for line in wrap(summary, 2, tw)[:3]:
+            draw_text(px, tx, ly, line, 2, MUTED)
+            ly += 18
         y += card_h + gap
 
-    d.line([(mx, y + 2), (W - mx, y + 2)], fill=LINE, width=1)
-    d.text((mx, y + 16), SOURCES, font=FOOT, fill=MUTED)
-    d.text((mx, y + 44), "One image. Seven stories. The day, at a glance.",
-           font=FOOT, fill=MUTED)
+    # Footer
+    rect(px, mx, y + 6, W - 2 * mx, 1, LINE)
+    draw_text(px, mx, y + 18, SOURCES, 2, MUTED)
+    draw_text(px, mx, y + 40, TAGLINE, 2, MUTED)
+    return px
 
-    out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
+
+def encode_png(px):
+    raw = bytearray()
+    stride = W * 3
+    for yy in range(H):
+        raw.append(0)  # filter: none
+        raw += px[yy * stride:(yy + 1) * stride]
+
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+
+    ihdr = struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+            + chunk(b"IEND", b""))
+
+
+def main():
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "output")
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, "entry.png")
-    img.save(path, format="PNG")
-    # Also write the absolute path the bounty brief names, when possible.
-    try:
-        os.makedirs("/output", exist_ok=True)
-        img.save("/output/entry.png", format="PNG")
-    except OSError:
-        pass
+    with open(path, "wb") as fh:
+        fh.write(encode_png(render()))
+    os.chmod(path, 0o644)
 
 
 if __name__ == "__main__":
